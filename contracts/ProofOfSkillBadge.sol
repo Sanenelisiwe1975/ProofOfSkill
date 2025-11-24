@@ -3,42 +3,39 @@ pragma solidity ^0.8.20;
 
 import "@openzeppelin/contracts/token/ERC721/ERC721.sol";
 import "@openzeppelin/contracts/access/AccessControl.sol";
-import "@openzeppelin/contracts/utils/Counters.sol";
 import "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 
 /**
  * @title ProofOfSkillBadge
- * @dev Soulbound NFT badges for verifiable skill credentials
- * @notice Badges are non-transferable after minting (soulbound)
+ * @dev Soulbound NFT badges for verifiable skill credentials (EVM)
  */
 contract ProofOfSkillBadge is ERC721, AccessControl {
-    using Counters for Counters.Counter;
     using ECDSA for bytes32;
 
-    // Role definitions
+    // Roles
     bytes32 public constant ISSUER_ROLE = keccak256("ISSUER_ROLE");
     bytes32 public constant ATTESTER_ROLE = keccak256("ATTESTER_ROLE");
 
-    // Token ID counter
-    Counters.Counter private _tokenIds;
+    // Token ID counter (replaces Counters)
+    uint256 private _tokenIds;
 
     // Badge metadata structure
     struct BadgeMetadata {
-        string title;           // e.g., "Rust: Intermediate"
-        string metadataURI;     // IPFS CID or URL
-        address issuer;         // Who issued the badge
-        uint256 issuedAt;       // Timestamp
-        string assessmentId;    // Reference to assessment
-        bool revoked;           // Revocation status
+        string title;
+        string metadataURI;
+        address issuer;
+        uint256 issuedAt;
+        string assessmentId;
+        bool revoked;
     }
 
-    // Token ID => Badge metadata
+    // Token ID => metadata
     mapping(uint256 => BadgeMetadata) public badges;
 
-    // Student address => assessment ID => token ID (prevent duplicate badges)
+    // Student => assessment ID => token ID
     mapping(address => mapping(string => uint256)) public studentBadges;
 
-    // Track if soulbound (true after first transfer to recipient)
+    // Soulbound flag
     mapping(uint256 => bool) private _locked;
 
     // Events
@@ -50,13 +47,13 @@ contract ProofOfSkillBadge is ERC721, AccessControl {
         address issuer
     );
 
-    event BadgeRevoked(uint256 indexed tokenId, address indexed revoker);
-
     event BadgeMintedWithAttestation(
         uint256 indexed tokenId,
         address indexed recipient,
         bytes32 attestationHash
     );
+
+    event BadgeRevoked(uint256 indexed tokenId, address indexed revoker);
 
     constructor() ERC721("ProofOfSkillBadge", "POSB") {
         _grantRole(DEFAULT_ADMIN_ROLE, msg.sender);
@@ -65,11 +62,7 @@ contract ProofOfSkillBadge is ERC721, AccessControl {
     }
 
     /**
-     * @dev Mint a badge for a student (standard flow)
-     * @param recipient Student wallet address
-     * @param title Badge title
-     * @param metadataURI IPFS CID or metadata URL
-     * @param assessmentId Unique assessment identifier
+     * @dev Mint a standard badge
      */
     function mintBadge(
         address recipient,
@@ -80,15 +73,11 @@ contract ProofOfSkillBadge is ERC721, AccessControl {
         require(recipient != address(0), "Invalid recipient");
         require(bytes(title).length > 0, "Title required");
         require(bytes(assessmentId).length > 0, "Assessment ID required");
-        require(
-            studentBadges[recipient][assessmentId] == 0,
-            "Badge already exists for this assessment"
-        );
+        require(studentBadges[recipient][assessmentId] == 0, "Badge exists");
 
-        _tokenIds.increment();
-        uint256 newTokenId = _tokenIds.current();
+        _tokenIds++;
+        uint256 newTokenId = _tokenIds;
 
-        // Store metadata
         badges[newTokenId] = BadgeMetadata({
             title: title,
             metadataURI: metadataURI,
@@ -98,13 +87,9 @@ contract ProofOfSkillBadge is ERC721, AccessControl {
             revoked: false
         });
 
-        // Track student badge
         studentBadges[recipient][assessmentId] = newTokenId;
 
-        // Mint token
         _safeMint(recipient, newTokenId);
-
-        // Lock immediately (soulbound)
         _locked[newTokenId] = true;
 
         emit BadgeMinted(newTokenId, recipient, title, assessmentId, msg.sender);
@@ -113,13 +98,7 @@ contract ProofOfSkillBadge is ERC721, AccessControl {
     }
 
     /**
-     * @dev Mint badge with ZK attestation (privacy-preserving)
-     * @param recipient Student address
-     * @param title Badge title
-     * @param metadataURI Metadata URI
-     * @param assessmentId Assessment ID
-     * @param attestationHash Hash of the attestation data
-     * @param signature Attester's signature
+     * @dev Mint badge using a signed attestation
      */
     function mintBadgeWithAttestation(
         address recipient,
@@ -129,21 +108,18 @@ contract ProofOfSkillBadge is ERC721, AccessControl {
         bytes32 attestationHash,
         bytes memory signature
     ) external returns (uint256) {
-        // Verify attestation signature
+        // Verify attestation
         bytes32 messageHash = keccak256(
             abi.encodePacked(recipient, assessmentId, attestationHash, block.chainid)
         );
-        bytes32 ethSignedMessageHash = messageHash.toEthSignedMessageHash();
-        address signer = ethSignedMessageHash.recover(signature);
 
-        require(hasRole(ATTESTER_ROLE, signer), "Invalid attester signature");
-        require(
-            studentBadges[recipient][assessmentId] == 0,
-            "Badge already exists"
-        );
+        address signer = messageHash.toEthSignedMessageHash().recover(signature);
+        require(hasRole(ATTESTER_ROLE, signer), "Invalid attester");
 
-        _tokenIds.increment();
-        uint256 newTokenId = _tokenIds.current();
+        require(studentBadges[recipient][assessmentId] == 0, "Badge exists");
+
+        _tokenIds++;
+        uint256 newTokenId = _tokenIds;
 
         badges[newTokenId] = BadgeMetadata({
             title: title,
@@ -165,26 +141,24 @@ contract ProofOfSkillBadge is ERC721, AccessControl {
     }
 
     /**
-     * @dev Revoke a badge (mark as revoked, don't burn)
-     * @param tokenId Token ID to revoke
+     * @dev Revoke a badge
      */
     function revokeBadge(uint256 tokenId) external {
-        require(_exists(tokenId), "Token does not exist");
+        require(_exists(tokenId), "Token missing");
+
         BadgeMetadata storage badge = badges[tokenId];
         require(
             hasRole(ISSUER_ROLE, msg.sender) || badge.issuer == msg.sender,
-            "Not authorized to revoke"
+            "Not authorized"
         );
         require(!badge.revoked, "Already revoked");
 
         badge.revoked = true;
-
         emit BadgeRevoked(tokenId, msg.sender);
     }
 
     /**
-     * @dev Get all badges for a student
-     * @param student Student address
+     * @dev Return all badge IDs owned by a student
      */
     function getBadgesForStudent(address student)
         external
@@ -195,7 +169,7 @@ contract ProofOfSkillBadge is ERC721, AccessControl {
         uint256[] memory tokenIds = new uint256[](balance);
 
         uint256 index = 0;
-        for (uint256 i = 1; i <= _tokenIds.current(); i++) {
+        for (uint256 i = 1; i <= _tokenIds; i++) {
             if (_exists(i) && ownerOf(i) == student) {
                 tokenIds[index] = i;
                 index++;
@@ -206,39 +180,7 @@ contract ProofOfSkillBadge is ERC721, AccessControl {
     }
 
     /**
-     * @dev Get badge metadata
-     */
-    function getBadgeMetadata(uint256 tokenId)
-        external
-        view
-        returns (BadgeMetadata memory)
-    {
-        require(_exists(tokenId), "Token does not exist");
-        return badges[tokenId];
-    }
-
-    /**
-     * @dev Check if badge is valid (not revoked)
-     */
-    function isValidBadge(uint256 tokenId) external view returns (bool) {
-        return _exists(tokenId) && !badges[tokenId].revoked;
-    }
-
-    /**
-     * @dev Override tokenURI to return badge metadata
-     */
-    function tokenURI(uint256 tokenId)
-        public
-        view
-        override
-        returns (string memory)
-    {
-        require(_exists(tokenId), "Token does not exist");
-        return badges[tokenId].metadataURI;
-    }
-
-    /**
-     * @dev SOULBOUND: Block all transfers except minting
+     * @dev Soulbound transfer lock
      */
     function _beforeTokenTransfer(
         address from,
@@ -247,32 +189,17 @@ contract ProofOfSkillBadge is ERC721, AccessControl {
         uint256 batchSize
     ) internal virtual override {
         super._beforeTokenTransfer(from, to, tokenId, batchSize);
-
-        // Allow minting (from == address(0))
-        // Block all other transfers
-        require(
-            from == address(0) || !_locked[tokenId],
-            "Soulbound: Transfer not allowed"
-        );
+        require(from == address(0) || !_locked[tokenId], "Soulbound: No transfer");
     }
 
-    /**
-     * @dev Disable approvals (soulbound tokens cannot be approved)
-     */
-    function approve(address, uint256) public virtual override {
-        revert("Soulbound: Approval not allowed");
+    function approve(address, uint256) public pure override {
+        revert("Soulbound: Approval disabled");
     }
 
-    /**
-     * @dev Disable setApprovalForAll
-     */
-    function setApprovalForAll(address, bool) public virtual override {
-        revert("Soulbound: Approval not allowed");
+    function setApprovalForAll(address, bool) public pure override {
+        revert("Soulbound: Approval disabled");
     }
 
-    /**
-     * @dev Support interface detection
-     */
     function supportsInterface(bytes4 interfaceId)
         public
         view
