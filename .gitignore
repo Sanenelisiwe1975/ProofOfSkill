@@ -1,0 +1,21 @@
+ode_modules
+.env
+coverage
+coverage.json
+typechain
+typechain-types
+
+# Hardhat files
+cache
+artifacts
+
+# Deployment files with sensitive data
+deployments/
+!deployments/.gitkeep
+
+# IDE
+.vscode
+.idea
+
+# OS
+.DS_Store
